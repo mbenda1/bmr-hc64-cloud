@@ -1,0 +1,10 @@
+{
+  "name": "BMR HC64 XMPP",
+  "content_in_root": false,
+  "render_readme": true,
+  "domains": [
+    "climate",
+    "sensor",
+    "select"
+  ]
+}
