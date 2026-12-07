@@ -7,23 +7,23 @@ Custom Home Assistant integration for BMR HC64 using the BMR cloud XMPP/WebSocke
 The integration is installed as:
 
 ```text
-/config/custom_components/bmr_hc64/
+/config/custom_components/bmr_hc64_cloud/
 ```
 
-The ZIP contains the `custom_components/bmr_hc64` directory. Copy that directory into
+The ZIP contains the `custom_components/bmr_hc64_cloud` directory. Copy that directory into
 the `custom_components` directory of the Home Assistant configuration directory.
 
 Typical final path:
 
 ```text
-/config/custom_components/bmr_hc64/manifest.json
+/config/custom_components/bmr_hc64_cloud/manifest.json
 ```
 
 Do **not** put the ZIP itself into `custom_components`.
 
 After replacing an existing version:
 
-1. Copy/replace the whole `bmr_hc64` directory.
+1. Copy/replace the whole `bmr_hc64_cloud` directory.
 2. Restart Home Assistant.
 3. The existing Config Entry should remain; no YAML configuration is required.
 
@@ -33,7 +33,7 @@ Use:
 
 ## Version history
 
-### v0.2.14
+### v0.2.15
 
 Packaging/documentation update. The implementation and boiler functionality introduced in
 v0.2.13 are retained. The package version is now consistently `0.2.14` and the README
@@ -153,5 +153,5 @@ repository/
 ├── README.md
 ├── CHANGELOG.md
 └── custom_components/
-    └── bmr_hc64/
+    └── bmr_hc64_cloud/
 ```

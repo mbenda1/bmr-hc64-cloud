@@ -16,3 +16,7 @@
 
 ## 0.2.11
 - Added persistent XMPP/WebSocket cloud connection with serialized requests and reconnect handling.
+
+## 0.2.15
+- Renamed the Home Assistant integration domain from `bmr_hc64` to `bmr_hc64_cloud` to avoid an installation-directory/domain collision with an existing BMR integration.
+- The Home Assistant installation directory is now `custom_components/bmr_hc64_cloud/`.
