@@ -1,0 +1,22 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "BMR HC64",
+        "description": "Připojení k BMR HC64 přes BMR XMPP cloud.",
+        "data": {
+          "username": "Uživatelské jméno",
+          "password": "Heslo",
+          "scan_interval": "Interval aktualizace (s)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Nelze se připojit k BMR HC64.",
+      "unknown": "Neznámá chyba."
+    },
+    "abort": {
+      "already_configured": "Tento účet BMR je již nakonfigurován."
+    }
+  }
+}
