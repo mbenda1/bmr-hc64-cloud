@@ -1,7 +1,7 @@
 {
   "domain": "bmr_hc64_cloud",
   "name": "BMR HC64 XMPP Cloud",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "documentation": "https://hc64.bmr.cz/",
   "requirements": [
     "websocket-client>=1.9.0"

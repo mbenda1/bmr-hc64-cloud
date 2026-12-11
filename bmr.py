@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 
 import websocket
 
@@ -27,14 +28,33 @@ def extract_result(message: str):
     return match.group(1) if match else None
 
 
-def response_matches_uid(message: str, request_id: str) -> bool:
-    """Return True only for the response belonging to this request.
+def extract_tag(message: str, tag: str):
+    match = re.search(rf"\[{re.escape(tag)}\](.*?)\[/{re.escape(tag)}\]", message, re.S)
+    return match.group(1) if match else None
 
-    The HC64 cloud can have several outstanding XMPP messages. Matching only
-    on the presence of [RESULT] can therefore consume a response for another
-    request (for example /listOfModes while waiting for /wholeRoom).
+
+def response_matches(message: str, request_id: str, function: str, request_type: str) -> bool:
+    """Match a BMR response by function, UID when present, and message type.
+
+    Some HC64 cloud responses do not reliably echo the request UID. Function
+    matching is therefore required as a fallback. Unmatched messages are kept
+    in a small queue so a delayed response (notably a SET result) cannot be
+    consumed by the following GET request.
     """
-    return f"[UID]{request_id}[/UID]" in message
+    if extract_result(message) is None:
+        return False
+    if extract_tag(message, "FCE") != function:
+        return False
+
+    response_type = extract_tag(message, "TYPE")
+    if response_type and response_type.lower() not in {request_type.lower(), "result"}:
+        return False
+
+    response_uid = extract_tag(message, "UID")
+    if response_uid and response_uid != request_id:
+        return False
+
+    return True
 
 
 class BMRXMPP:
@@ -45,6 +65,7 @@ class BMRXMPP:
         self.password = password
         self.hc64 = f"{username}@{DOMAIN}/hc64"
         self.ws = None
+        self._message_queue = deque()
 
     def connect(self):
         self.ws = websocket.create_connection(
@@ -53,6 +74,7 @@ class BMRXMPP:
             timeout=15,
         )
 
+        self._message_queue.clear()
         self.ws.send(
             "<open xmlns='urn:ietf:params:xml:ns:xmpp-framing' "
             "to='xmpp.bmr.cz' version='1.0'/>"
@@ -104,6 +126,42 @@ class BMRXMPP:
                 return message
         raise BMRException(f"Timeout při čekání na {text}")
 
+    def _recv_matching(self, request_id: str, function: str, request_type: str):
+        """Receive the response for one request while preserving other messages."""
+        end = time.time() + 15
+
+        # First inspect messages already received for earlier requests. Do this
+        # only once; otherwise an unmatched queued message could be popped and
+        # requeued forever without reading the WebSocket.
+        queued = list(self._message_queue)
+        self._message_queue.clear()
+        for message in queued:
+            if self.hc64 not in message:
+                continue
+            if response_matches(message, request_id, function, request_type):
+                return extract_result(message)
+            if extract_result(message) is not None and extract_tag(message, "FCE"):
+                self._message_queue.append(message)
+
+        while time.time() < end:
+            message = self.ws.recv()
+            if self.hc64 not in message:
+                continue
+
+            if response_matches(message, request_id, function, request_type):
+                return extract_result(message)
+
+            # Keep protocol messages that belong to a BMR request. This is
+            # important when a SET confirmation arrives after the next GET
+            # has already been sent.
+            if extract_result(message) is not None and extract_tag(message, "FCE"):
+                if len(self._message_queue) < 50:
+                    self._message_queue.append(message)
+
+        raise BMRException(
+            f"Timeout při BMR funkci {function} (UID {request_id})"
+        )
+
     def request(self, function: str, param: str = ""):
         if self.ws is None:
             raise BMRException("BMR cloud není připojen")
@@ -123,18 +181,7 @@ class BMRXMPP:
         _LOGGER.debug("BMR HC64 request: %s param=%s", function, param)
         self.ws.send(xml)
 
-        end = time.time() + 15
-        while time.time() < end:
-            message = self.ws.recv()
-            result = extract_result(message)
-            if (
-                result is not None
-                and self.hc64 in message
-                and response_matches_uid(message, request_id)
-            ):
-                return result
-
-        raise BMRException(f"Timeout při BMR funkci {function}")
+        return self._recv_matching(request_id, function, "get")
 
     def get_room_count(self) -> int:
         result = self.request("/numOfRooms")
@@ -171,6 +218,10 @@ class BMRXMPP:
 
         try:
             mode_number = int(result[2:4])
+            _LOGGER.debug(
+                "BMR HC64 /roomSettings room=%02d raw=%r mode_number=%d modes=%d",
+                int(room), result, mode_number, len(modes),
+            )
         except ValueError as err:
             raise BMRException(
                 f"Nelze určit režim okruhu {int(room):02d}: {result!r}"
@@ -222,18 +273,7 @@ class BMRXMPP:
         _LOGGER.debug("BMR HC64 SET: %s param=%s", function, param)
         self.ws.send(xml)
 
-        end = time.time() + 15
-        while time.time() < end:
-            message = self.ws.recv()
-            result = extract_result(message)
-            if (
-                result is not None
-                and self.hc64 in message
-                and response_matches_uid(message, request_id)
-            ):
-                return result
-
-        raise BMRException(f"Timeout při SET {function}")
+        return self._recv_matching(request_id, function, "set")
 
     def set_temperature(self, room: int, temperature: float):
         room = int(room)
@@ -341,3 +381,4 @@ class BMRXMPP:
         except Exception:
             pass
         self.ws = None
+        self._message_queue.clear()
