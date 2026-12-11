@@ -176,6 +176,71 @@ class BMRXMPP:
         except (TypeError, ValueError):
             return result
 
+    def _set(self, function: str, param: str = ""):
+        request_id = uid()
+        xml = (
+            f"<message type='chat' id='{request_id}' "
+            f"to='{self.hc64}' xmlns='jabber:client'>"
+            "<body xmlns='jabber:client'>"
+            f"[UID]{request_id}[/UID]"
+            "[TYPE]SET[/TYPE]"
+            f"[FCE]{function}[/FCE]"
+            f"[PARAM]{param}[/PARAM]"
+            "</body></message>"
+        )
+
+        _LOGGER.debug("BMR HC64 SET: %s param=%s", function, param)
+        self.ws.send(xml)
+
+        end = time.time() + 15
+        while time.time() < end:
+            message = self.ws.recv()
+            result = extract_result(message)
+            if result is not None and self.hc64 in message:
+                return result
+
+        raise BMRException(f"Timeout při SET {function}")
+
+    def set_temperature(self, room: int, temperature: float):
+        room = int(room)
+        temperature = float(temperature)
+
+        current = self.get_room(room)
+        desired_offset = round(temperature - current["mode_temperature"], 1)
+
+        if abs(desired_offset - current["user_offset"]) < 0.05:
+            return True
+
+        tenths = int(round(abs(desired_offset) * 10))
+        sign = "+" if desired_offset >= 0 else "-"
+        param = f"{room:02d}{sign}{tenths:03d}"
+        self._set("/saveManualTemp", param)
+
+        time.sleep(2)
+        updated = self.get_room(room)
+        if abs(updated["user_offset"] - desired_offset) > 0.05:
+            raise BMRException(
+                f"HC64 nepotvrdil požadovanou teplotu: {updated['user_offset']:+.1f}"
+            )
+
+        return True
+
+    def set_room_mode(self, room: int, mode_index: int):
+        """Assign one temperature regime to a room.
+
+        The parameter format is generalized from the known HC64 assignment
+        command used by the previous integration: room + fixed assignment
+        slot 01 + one-based mode number + twenty unused slots set to -1.
+        The result is read back by the coordinator after the write.
+        """
+        room = int(room)
+        mode_index = int(mode_index)
+        if mode_index < 0 or mode_index > 31:
+            raise BMRException(f"Neplatný index BMR režimu: {mode_index}")
+
+        param = f"{room:02d}01{mode_index + 1:02d}" + "-1" * 20
+        return self._set("/saveAssignmentModes", param)
+
     @staticmethod
     def parse_room(result: str):
         if not result:

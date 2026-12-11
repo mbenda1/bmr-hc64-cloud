@@ -1,4 +1,6 @@
 {
   "name": "BMR HC64 Cloud",
-  "render_readme": true
+  "content_in_root": false,
+  "render_readme": true,
+  "domains": ["climate", "sensor", "binary_sensor"]
 }

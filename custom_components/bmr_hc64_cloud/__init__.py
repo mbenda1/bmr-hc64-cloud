@@ -25,7 +25,7 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.CLIMATE, Platform.SENSOR, Platform.BINARY_SENSOR]
 
 
 class BMRDataUpdateCoordinator(DataUpdateCoordinator):
@@ -98,6 +98,32 @@ class BMRDataUpdateCoordinator(DataUpdateCoordinator):
             return await self.hass.async_add_executor_job(self._read_data_sync)
         except Exception as err:
             raise UpdateFailed(f"BMR HC64: {err}") from err
+
+    def _set_temperature_sync(self, room_id: int, temperature: float):
+        def operation(client: BMRXMPP):
+            client.set_temperature(room_id, temperature)
+            return self._read_snapshot(client)
+
+        return self._run_with_reconnect(operation)
+
+    def _set_room_mode_sync(self, room_id: int, mode_index: int):
+        def operation(client: BMRXMPP):
+            client.set_room_mode(room_id, mode_index)
+            return self._read_snapshot(client)
+
+        return self._run_with_reconnect(operation)
+
+    async def async_set_temperature(self, room_id: int, temperature: float) -> None:
+        fresh_data = await self.hass.async_add_executor_job(
+            self._set_temperature_sync, room_id, float(temperature)
+        )
+        self.async_set_updated_data(fresh_data)
+
+    async def async_set_room_mode(self, room_id: int, mode_index: int) -> None:
+        fresh_data = await self.hass.async_add_executor_job(
+            self._set_room_mode_sync, room_id, int(mode_index)
+        )
+        self.async_set_updated_data(fresh_data)
 
     async def async_shutdown(self) -> None:
         def disconnect():
