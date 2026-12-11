@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import time
 import uuid
 
 import websocket
-import logging
-
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -16,7 +15,7 @@ WS_URL = "wss://xmpp.bmr.cz:5281/websocket"
 
 
 class BMRException(Exception):
-    pass
+    """BMR communication or protocol error."""
 
 
 def uid() -> str:
@@ -29,16 +28,15 @@ def extract_result(message: str):
 
 
 class BMRXMPP:
+    """Read-only XMPP client for BMR HC64 cloud."""
+
     def __init__(self, username: str, password: str):
         self.username = username
         self.password = password
         self.hc64 = f"{username}@{DOMAIN}/hc64"
-        self.web = f"{username}@{DOMAIN}/web"
         self.ws = None
-        _LOGGER.info("BMR HC64 XMPP: odpojeno")
 
     def connect(self):
-        _LOGGER.info("BMR HC64 XMPP: připojuji resource=homeassistant")
         self.ws = websocket.create_connection(
             WS_URL,
             subprotocols=["xmpp"],
@@ -59,7 +57,6 @@ class BMRXMPP:
             "<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' "
             f"mechanism='PLAIN'>{auth}</auth>"
         )
-
         response = self.ws.recv()
         if "<success" not in response:
             raise BMRException("XMPP autentizace selhala")
@@ -85,9 +82,9 @@ class BMRXMPP:
             "</iq>"
         )
         self._recv_until("session1")
-
         self.ws.send("<presence/>")
-        _LOGGER.info("BMR HC64 XMPP: připojení OK")
+
+        _LOGGER.info("BMR HC64: cloudové připojení OK")
 
     def _recv_until(self, text: str, timeout: float = 15):
         end = time.time() + timeout
@@ -98,25 +95,22 @@ class BMRXMPP:
         raise BMRException(f"Timeout při čekání na {text}")
 
     def request(self, function: str, param: str = ""):
-        request_id = uid()
+        if self.ws is None:
+            raise BMRException("BMR cloud není připojen")
 
+        request_id = uid()
         xml = (
             f"<message type='chat' id='{request_id}' "
             f"to='{self.hc64}' xmlns='jabber:client'>"
-            f"<body xmlns='jabber:client'>"
+            "<body xmlns='jabber:client'>"
             f"[UID]{request_id}[/UID]"
-            f"[TYPE]get[/TYPE]"
+            "[TYPE]get[/TYPE]"
             f"[FCE]{function}[/FCE]"
             f"[PARAM]{param}[/PARAM]"
-            f"</body>"
-            f"</message>"
+            "</body></message>"
         )
 
-        _LOGGER.info(
-            "BMR HC64 XMPP request: %s param=%s",
-            function,
-            param,
-        )
+        _LOGGER.debug("BMR HC64 request: %s param=%s", function, param)
         self.ws.send(xml)
 
         end = time.time() + 15
@@ -128,159 +122,59 @@ class BMRXMPP:
 
         raise BMRException(f"Timeout při BMR funkci {function}")
 
-    def _set(self, function: str, param: str = ""):
-        request_id = uid()
-
-        xml = (
-            f"<message type='chat' id='{request_id}' "
-            f"to='{self.hc64}' xmlns='jabber:client'>"
-            f"<body xmlns='jabber:client'>"
-            f"[UID]{request_id}[/UID]"
-            f"[TYPE]SET[/TYPE]"
-            f"[FCE]{function}[/FCE]"
-            f"[PARAM]{param}[/PARAM]"
-            f"</body>"
-            f"</message>"
-        )
-
-        self.ws.send(xml)
-
-        end = time.time() + 15
-        while time.time() < end:
-            message = self.ws.recv()
-            result = extract_result(message)
-            if result is not None and self.hc64 in message:
-                return result
-
-        raise BMRException(f"Timeout při SET {function}")
+    def get_room_count(self) -> int:
+        result = self.request("/numOfRooms")
+        try:
+            return int(result)
+        except (TypeError, ValueError) as err:
+            raise BMRException(f"Neplatný počet okruhů: {result!r}") from err
 
     def get_room(self, room: int):
         result = self.request("/wholeRoom", f"{int(room):02d}")
         data = self.parse_room(result)
         if data is None:
-            raise BMRException(f"Nelze rozparsovat místnost {room}: {result}")
+            raise BMRException(f"Nelze rozparsovat okruh {room}: {result!r}")
         data["room"] = int(room)
         return data
 
     def get_rooms(self):
-        count = int(self.request("/numOfRooms"))
-        rooms = []
-        for room in range(count):
-            rooms.append(self.get_room(room))
-        return rooms
-
-    def get_hdo(self):
-        result = self.request("/loadHDO")
-        try:
-            return int(result)
-        except ValueError:
-            return result
+        count = self.get_room_count()
+        return [self.get_room(room) for room in range(count)]
 
     def get_modes(self):
         result = self.request("/listOfModes")
-        return [item.strip() for item in re.findall(r".{1,13}", result) if item.strip()]
+        modes = [item.strip() for item in re.findall(r".{1,13}", result) if item.strip()]
+        if not modes:
+            raise BMRException(f"Seznam režimů je prázdný: {result!r}")
+        return modes
 
-    def get_room_mode(self, room: int, modes=None):
-        """Načte aktuální režim konkrétní místnosti z /roomSettings."""
+    def get_room_mode(self, room: int, modes: list[str]):
         result = self.request("/roomSettings", f"{int(room):02d}")
-
         if not result or len(result) < 4:
             raise BMRException(
-                f"Neplatná odpověď /roomSettings pro místnost "
-                f"{int(room):02d}: {result!r}"
+                f"Neplatná odpověď /roomSettings pro okruh {int(room):02d}: {result!r}"
             )
 
         try:
             mode_index = int(result[2:4])
         except ValueError as err:
             raise BMRException(
-                f"Nelze určit režim místnosti {int(room):02d}: {result!r}"
+                f"Nelze určit režim okruhu {int(room):02d}: {result!r}"
             ) from err
 
-        if modes is None:
-            modes = self.get_modes()
-
-        if 0 <= mode_index < len(modes):
-            mode_name = modes[mode_index]
-        else:
-            mode_name = f"Rezim {mode_index + 1}"
-
+        mode_name = modes[mode_index] if 0 <= mode_index < len(modes) else f"Režim {mode_index + 1}"
         return {
             "mode_index": mode_index,
             "mode_name": mode_name,
             "raw_settings": result,
         }
 
-    def get_rooms_with_modes(self):
-        """Načte místnosti včetně aktuálního režimu."""
-        modes = self.get_modes()
-        rooms = self.get_rooms()
-
-        for room in rooms:
-            mode = self.get_room_mode(room["room"], modes)
-            room["mode_index"] = mode["mode_index"]
-            room["mode_name"] = mode["mode_name"]
-            room["raw_settings"] = mode["raw_settings"]
-
-        return rooms, modes
-
-    def set_boiler_mode(self, option: str):
-        """Set the boiler heating circuit by switching its assigned BMR mode.
-
-        The exact commands were captured from the BMR HC64 web application:
-        mode 04 = boiler ON, mode 03 = boiler OFF.
-        """
-        commands = {
-            "ON": "030104-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1",
-            "OFF": "030103-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1",
-        }
-
+    def get_hdo(self):
+        result = self.request("/loadHDO")
         try:
-            param = commands[option]
-        except KeyError as err:
-            raise BMRException(
-                f"Nepodporovaný režim bojleru: {option!r}"
-            ) from err
-
-        _LOGGER.info(
-            "BMR HC64 boiler: nastavuji %s přes /saveAssignmentModes, param=%s",
-            option,
-            param,
-        )
-
-        return self._set("/saveAssignmentModes", param)
-
-    def set_temperature(self, room: int, temperature: float):
-        room = int(room)
-        temperature = float(temperature)
-
-        current = self.get_room(room)
-        mode_temperature = current["mode_temperature"]
-
-        desired_offset = round(temperature - mode_temperature, 1)
-
-        if desired_offset == current["user_offset"]:
-            return True
-
-        tenths = int(round(abs(desired_offset) * 10))
-        sign = "+" if desired_offset >= 0 else "-"
-        param = f"{room:02d}{sign}{tenths:03d}"
-
-        result = self._set("/saveManualTemp", param)
-
-        # HC64 potřebuje chvíli na uložení.
-        time.sleep(2)
-
-        # Ověření skutečného stavu.
-        updated = self.get_room(room)
-        if abs(updated["user_offset"] - desired_offset) > 0.05:
-            raise BMRException(
-                f"HC64 nepotvrdil požadovaný offset: "
-                f"požadováno {desired_offset:+.1f}, "
-                f"skutečnost {updated['user_offset']:+.1f}"
-            )
-
-        return result
+            return int(result)
+        except (TypeError, ValueError):
+            return result
 
     @staticmethod
     def parse_room(result: str):
@@ -288,7 +182,6 @@ class BMRXMPP:
             return None
 
         result = result.rstrip()
-
         try:
             status = result[0]
             name = result[1:14].strip()
@@ -296,33 +189,20 @@ class BMRXMPP:
 
             mode_sign = result[19]
             if mode_sign not in "+-":
-                raise ValueError(
-                    f"Neplatné znaménko režimové teploty: {mode_sign!r}"
-                )
-
+                raise ValueError(f"Neplatné znaménko režimové teploty: {mode_sign!r}")
             mode_temperature = float(mode_sign + result[20:22])
 
             raw_target_temperature = float(result[22:27])
             user_offset = float(result[27:32])
+            max_offset = None  # Pole 32:36 zatím není interpretováno.
 
-            # Pole 32:36 zatím není interpretováno jako °C.
-            max_offset = None
-
-            target_temperature = round(
-                mode_temperature + user_offset, 1
-            )
-
+            target_temperature = round(mode_temperature + user_offset, 1)
             flags_start = 36
 
             heating = result[flags_start] == "1"
             window_heating = result[flags_start + 1] == "1"
             card = result[flags_start + 2] == "1"
-
-            warning = result[
-                flags_start + 3:
-                flags_start + 6
-            ]
-
+            warning = result[flags_start + 3:flags_start + 6]
             low_mode = result[flags_start + 6] == "1"
             summer_mode = result[flags_start + 7] == "1"
             cooling = result[flags_start + 8] == "1"
@@ -345,27 +225,20 @@ class BMRXMPP:
                 "cooling": cooling,
                 "raw": result,
             }
-
         except (ValueError, IndexError) as err:
             raise BMRException(
                 f"CHYBA PARSOVÁNÍ /wholeRoom: {err}; RAW: {result}"
             ) from err
 
     def disconnect(self):
-        """Close the current XMPP/WebSocket session safely."""
         if not self.ws:
             return
-
         try:
-            self.ws.send(
-                "<close xmlns='urn:ietf:params:xml:ns:xmpp-framing'/>"
-            )
+            self.ws.send("<close xmlns='urn:ietf:params:xml:ns:xmpp-framing'/>")
         except Exception:
             pass
-
         try:
             self.ws.close()
         except Exception:
             pass
-
         self.ws = None
